@@ -26,6 +26,7 @@ public class HookManager {
     public record CurrencyOptions(String displayName) {}
 
     public static void setupHooks() {
+        final long[] started = {0L};
         IntegrationSetup.builder()
                 .enableCurrencyIntegrations(name -> {
                     Section currencies = CURRENCIES.getSection("currencies");
@@ -51,6 +52,7 @@ public class HookManager {
                     return HOOKS.getBoolean("hooks.protection.%s".formatted(name), true);
                 })
                 .runAfterLoad(() -> {
+                    started[0] = System.nanoTime();
                     {
                         boolean modified = false;
                         for (String name : IntegrationManager.listAvailableIntegrations(IntegrationType.PROTECTION).keySet()) {
@@ -100,8 +102,16 @@ public class HookManager {
                         if (!integration.getFormattedName().equals(integration.getName())) continue;
                         currencyOptions.put(name, new CurrencyOptions(CURRENCIES.getString("currencies.%s.name".formatted(name))));
                     }
+                    logHookDuration("启动", started[0]);
                 })
                 .setup();
+    }
+
+    private static void logHookDuration(String phase, long started) {
+        com.artillexstudios.jiujiuwarps.JiuJiuWarps.getInstance().getLogger().info(
+                String.format(java.util.Locale.ROOT,
+                        "[挂钩计时] %s实际执行 %.3f ms（含配置补全和挂钩，不含排队等待及其他插件）",
+                        phase, (System.nanoTime() - started) / 1_000_000.0));
     }
 
     private static String defaultCurrencyName(String plugin) {
@@ -114,6 +124,7 @@ public class HookManager {
     }
 
     public static void updateHooks() {
+        final long started = System.nanoTime();
         currencyOptions.clear();
         IntegrationManager.reload(() -> {
             for (CurrencyIntegration integration : placeholderCurrencyIntegrations) {
@@ -138,6 +149,7 @@ public class HookManager {
             }
             currencyOptions.put(name, new CurrencyOptions(CURRENCIES.getString("currencies.%s.name".formatted(name))));
         }
+        logHookDuration("重载", started);
     }
 
     private static void registerPlaceholderCurrencies() {
