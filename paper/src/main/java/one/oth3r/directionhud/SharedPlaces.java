@@ -18,6 +18,13 @@ final class SharedPlaces implements AutoCloseable {
         Place(UUID id,UUID owner,String author,String name,String note,String icon,String world,int x,int y,int z,boolean visible,long version){
             this(id,owner,author,name,note,icon,world,x,y,z,visible,version,0,0);
         }
+        Place relocated(UUID user,String dimension,int bx,int by,int bz,float heading,float tilt){
+            if(!owner.equals(user) || !visible)throw new IllegalArgumentException("只能移动自己发布的地标。");
+            return new Place(id,owner,author,name,note,icon,dimension,bx,by,bz,true,version,heading,tilt);
+        }
+        boolean sameBlock(Place other){
+            return world.equals(other.world) && x==other.x && y==other.y && z==other.z;
+        }
         Place edit(String title, String description, String material, boolean publish) {
             return new Place(id,owner,author,title,description,material,world,x,y,z,publish,version+1,yaw,pitch);
         }
@@ -254,6 +261,23 @@ final class SharedPlaces implements AutoCloseable {
         } catch (RejectedExecutionException busy) {
             if (!closed) done.accept("保存繁忙，请稍后再试。");
         }
+    }
+    void move(Place old,Place target,org.bukkit.Location center,Consumer<String> done){
+        try{
+            enqueue(()->{
+                String error=null;
+                try{
+                    if(!connected || !WarpBridge.ready)throw new IllegalArgumentException("地标尚未加载。");
+                    WarpBridge.move(old,target,center);
+                }catch(IllegalArgumentException invalid){
+                    error=invalid.getMessage();
+                }catch(Exception | LinkageError failure){
+                    log.severe("地标位置更新失败："+failure);
+                    error="更新失败，请重新打开地标。";
+                }
+                if(!stopping)done.accept(error);
+            });
+        }catch(RejectedExecutionException busy){done.accept("保存繁忙，请稍后再试。");}
     }
     private final Map<UUID,Long> votes=new ConcurrentHashMap<>();
     void prune(long now){votes.entrySet().removeIf(x->x.getValue()<=now);}

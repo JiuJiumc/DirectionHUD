@@ -19,10 +19,12 @@ public final class WarpBridge {
     private static Base db(){ return (Base) JiuJiuWarps.getDatabase(); }
     private static UUID key(Warp w){return new UUID(0,w.getId());}
     static Place place(Warp w){
+        synchronized(w){
         var l=w.getLocation();
         return new Place(key(w),w.getOwner(),Objects.requireNonNullElse(w.getOwnerName(),"?"),w.getName(),
                 Objects.requireNonNullElse(w.getRealDescription(),""),"PLAYER_HEAD",w.getWorldName(),
                 l.getBlockX(),l.getBlockY(),l.getBlockZ(),w.getAccess()==Access.PUBLIC,w.getCreated(),l.getYaw(),l.getPitch());
+        }
     }
     static Warp resolve(Place p){
         Warp w=WarpManager.getWarp((int)p.id().getLeastSignificantBits());
@@ -83,6 +85,29 @@ public final class WarpBridge {
         if(world<0)world=insert(c,"INSERT INTO jiujiuwarps_worlds(world) VALUES (?)",p.world());
         return insert(c,"INSERT INTO jiujiuwarps_warps(owner_id,world_id,x,y,z,yaw,pitch,name,description,created,category_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 player(c,p.owner(),p.author()),world,p.x(),p.y(),p.z(),p.yaw(),p.pitch(),p.name(),p.note(),now,category==null?null:category.id());
+    }
+    // The serial board writer waits here, never an entity or region thread.
+    static void move(Place old,Place target,org.bukkit.Location center){
+        JiuJiuWarps.getThreadedQueue().submit(()->{
+            var warp=resolve(old);
+            if(warp==null)throw new IllegalArgumentException("地标已变化，请重新打开。");
+            try(var c=db().getConnection()){
+                updateLanding(c,old,target);
+            }catch(SQLException error){throw new IllegalStateException(error);}
+            warp.applyStoredLanding(center,target.world());
+        }).join();
+    }
+    static void updateLanding(Connection c,Place old,Place target)throws SQLException{
+        if(!old.relocated(old.owner(),target.world(),target.x(),target.y(),target.z(),target.yaw(),target.pitch()).equals(target))
+            throw new IllegalArgumentException("地标信息不一致。");
+        int world=find(c,"SELECT id FROM jiujiuwarps_worlds WHERE world=?",target.world());
+        if(world<0)world=insert(c,"INSERT INTO jiujiuwarps_worlds(world) VALUES (?)",target.world());
+        try(var q=stmt(c,"UPDATE jiujiuwarps_warps SET world_id=?,x=?,y=?,z=?,yaw=?,pitch=? "+
+                "WHERE id=? AND created=? AND owner_id=(SELECT id FROM jiujiuwarps_players WHERE uuid=?)",
+                world,target.x(),target.y(),target.z(),target.yaw(),target.pitch(),
+                Math.toIntExact(old.id().getLeastSignificantBits()),old.version(),old.owner().toString())){
+            if(q.executeUpdate()!=1)throw new SQLException("Missing or changed landmark");
+        }
     }
     public static void migrate(){
         var file=JiuJiuWarps.getInstance().getDataFolder().toPath().resolve("shared-places.json");
