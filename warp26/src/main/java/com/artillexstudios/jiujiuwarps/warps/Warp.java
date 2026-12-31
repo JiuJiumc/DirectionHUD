@@ -110,7 +110,13 @@ public class Warp {
         return location.clone();
     }
 
-    public void setLocation(Location location) {
+    public synchronized void applyStoredLanding(Location centered, String dimension) {
+        worldName = dimension;
+        location = centered.clone();
+        WarpBridge.invalidate();
+    }
+
+    public synchronized void setLocation(Location location) {
         this.location = location.clone();
         this.worldName = location.getWorld().getName();
         WarpBridge.invalidate();
@@ -275,7 +281,7 @@ public class Warp {
 
     public boolean isPaid() { return false; }
 
-    private static boolean hazardous(Material material){
+    public static boolean hazardous(Material material){
         return switch(material.name()){
             case "LAVA","MAGMA_BLOCK","CACTUS","FIRE","SOUL_FIRE","CAMPFIRE","SOUL_CAMPFIRE",
                  "POWDER_SNOW","SWEET_BERRY_BUSH","WITHER_ROSE","POINTED_DRIPSTONE","END_PORTAL","NETHER_PORTAL" -> true;

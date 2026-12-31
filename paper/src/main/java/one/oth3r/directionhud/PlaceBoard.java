@@ -79,8 +79,8 @@ final class PlaceBoard implements Listener, AutoCloseable {
         View page(int num){return new View(tab,num,search,category,order,details);}
         View(Tab tab){ this(tab,0,""); }
     }
-    private enum Action { SEARCH, ADD, EDIT, DELETE, DETAIL, PIN, UP, DOWN }
-    private record Prompt(String token, long expires, View view, Action action, Place place) {}
+    private enum Action { SEARCH, ADD, EDIT, MOVE, DELETE, DETAIL, PIN, UP, DOWN }
+    private record Prompt(String token, long expires, View view, Action action, Place place, Place target) {}
 
     PlaceBoard(DirectionHUD plugin) throws IOException {
         this.plugin=plugin;
@@ -684,13 +684,57 @@ final class PlaceBoard implements Listener, AutoCloseable {
         return ActionButton.create(text(label,color),null,125,
                 DialogAction.customClick(Key.key("jjwarp",token+"/"+key),null));
     }
+    private Place landing(Player p,Place e){
+        if(!WarpBridge.ready || !Landmarks.on("edit") || !p.hasPermission("jiujiuwarps.edit")
+                || !publishing(p) || !Dimension.checkValid(p.getWorld().getName()))
+            throw new IllegalArgumentException("当前地点或权限不允许更新传送位置。");
+        var loc=p.getLocation();
+        var block=loc.getBlock();
+        var below=block.getRelative(0,-1,0);
+        var above=block.getRelative(0,1,0);
+        if(!p.getWorld().getWorldBorder().isInside(loc) || !block.isPassable() || !above.isPassable()
+                || !below.getType().isSolid() || Warp.hazardous(block.getType())
+                || Warp.hazardous(above.getType()) || Warp.hazardous(below.getType()))
+            throw new IllegalArgumentException("请站在安全的地面上，头顶留出空间。");
+        try{
+            if(!com.artillexstudios.axintegrations.types.ProtectionIntegration.hasPermission(p,loc,
+                    com.artillexstudios.axintegrations.types.ProtectionIntegration.Permission.PLACE))
+                throw new IllegalArgumentException("当前区域禁止设置传送点。");
+        }catch(RuntimeException | LinkageError failed){
+            throw new IllegalArgumentException("未通过区域保护检查，无法修改。");
+        }
+        return e.relocated(p.getUniqueId(),p.getWorld().getName(),loc.getBlockX(),loc.getBlockY(),loc.getBlockZ(),loc.getYaw(),loc.getPitch());
+    }
+    private void move(Player p,Prompt prompt){
+        Place target=prompt.target;
+        if(target==null || !target.sameBlock(landing(p,prompt.place)))
+            throw new IllegalArgumentException("位置已变化，请重新确认。");
+        if(target.equals(prompt.place))throw new IllegalArgumentException("位置和朝向没有变化。");
+        UUID id=p.getUniqueId();
+        long now=System.nanoTime();
+        if(now-cooldown.getOrDefault(id,now-6_000_000_000L)<waitMs*1_000_000L || !saving.add(id))
+            throw new IllegalArgumentException("操作太快，请稍后再试。");
+        cooldown.put(id,now);
+        var center=new Location(p.getWorld(),target.x()+0.5,target.y(),target.z()+0.5,target.yaw(),target.pitch());
+        var session=new java.lang.ref.WeakReference<>(p);
+        store.move(prompt.place,target,center,err->{
+            saving.remove(id);
+            Player viewer=session.get();
+            if(viewer!=null)later(viewer,()->{
+                if(err!=null){error(viewer,err);return;}
+                sound(viewer,"success");
+                WarpMessages.bar(viewer,text("传送位置已更新 · "+target.name(),MINT));
+            });
+        });
+    }
     private void ask(Player p,View view,Action action,Place e){
+        Place target=action==Action.MOVE?landing(p,e):null;
         requests.remove(p.getUniqueId());
         String feature=switch(action){
             case ADD -> "publish";
             case SEARCH -> "search";
             case DELETE -> "delete";
-            case EDIT -> "edit";
+            case EDIT,MOVE -> "edit";
             case PIN -> "pin";
             case UP,DOWN -> "voting";
             default -> null;
@@ -706,6 +750,7 @@ final class PlaceBoard implements Listener, AutoCloseable {
             case SEARCH -> msg(p,"search");
             case ADD -> msg(p,"publish");
             case EDIT -> msg(p,"manage");
+            case MOVE -> "更新传送位置 · "+e.name();
             case DELETE -> e.owner().equals(p.getUniqueId())?msg(p,"remove"):msg(p,"moderate");
             case DETAIL -> e.name();
             default -> msg(p,key)+" · "+e.name();
@@ -746,6 +791,11 @@ final class PlaceBoard implements Listener, AutoCloseable {
                 body.add(DialogBody.plainMessage(WarpMessages.cooldown(Landmarks.loreText(p,"vote-shared",
                         "顶踩共用 %s 秒冷却","Both votes share a %s s cooldown"),seconds)));
             buttons.add(option(token,"ok",msg(p,"confirm")+" "+cost+" J",GOLD));
+        }else if(action==Action.MOVE){
+            body.add(DialogBody.plainMessage(text("原位置 · "+e.world()+"\n"+coords(e)+" · "+facing(e.yaw()),GRAY)));
+            body.add(DialogBody.plainMessage(text("新位置 · "+target.world()+"\n"+coords(target)+" · "+facing(target.yaw()),MINT)));
+            body.add(DialogBody.plainMessage(text("仅更新落点和视角，不收费。未保存的文字修改不会生效。",GOLD)));
+            buttons.add(option(token,"ok","确认更新",MINT));
         }else if(action==Action.DELETE){
             body.add(DialogBody.plainMessage(text(msg(p,"deltext").replace("%s",e.name()),GOLD)));
             buttons.add(option(token,"ok",title,0xff9696));
@@ -764,6 +814,7 @@ final class PlaceBoard implements Listener, AutoCloseable {
                 if(points>0)buttons.add(option(token,"points",msg(p,"post")+" · "+points+" U",GOLD));
             }else{
                 buttons.add(option(token,"ok",msg(p,"save"),MINT));
+                if(p.hasPermission("jiujiuwarps.edit"))buttons.add(option(token,"move","更新传送位置",GOLD));
                 if(Landmarks.on("pin") && Landmarks.price("pin-j")>0){
                     if(HeatStore.get(e).pinned(System.currentTimeMillis())){
                         var expiry=java.time.Instant.ofEpochMilli(HeatStore.get(e).until()).atZone(java.time.ZoneId.of("Asia/Shanghai"));
@@ -778,7 +829,7 @@ final class PlaceBoard implements Listener, AutoCloseable {
                         .afterAction(DialogBase.DialogAfterAction.CLOSE).body(body).inputs(inputs).build())
                 .type(buttons.isEmpty()?DialogType.notice(cancel):DialogType.multiAction(buttons,cancel,Math.min(2,buttons.size()))));
         p.closeInventory();
-        prompts.put(p.getUniqueId(),new Prompt(token,System.nanoTime()+180_000_000_000L,view,action,e));
+        prompts.put(p.getUniqueId(),new Prompt(token,System.nanoTime()+180_000_000_000L,view,action,e,target));
         p.showDialog(dialog);
     }
     private static String clean(String value,int max){
@@ -807,7 +858,7 @@ final class PlaceBoard implements Listener, AutoCloseable {
         if(!id.value().startsWith(a.token+"/"))return;
         String choice=id.value().substring(a.token.length()+1);
         if(!cancel && !choice.equals("ok") && !(a.action==Action.ADD && choice.equals("points"))
-                && !(a.action==Action.EDIT && choice.equals("pin"))
+                && !(a.action==Action.EDIT && (choice.equals("pin") || choice.equals("move")))
                 && !(a.action==Action.DETAIL && Set.of("rate","visit","up","down").contains(choice)))return;
         if(!prompts.remove(user,a) || System.nanoTime()-a.expires>=0)return;
         var data=event.getDialogResponseView();
@@ -843,10 +894,12 @@ final class PlaceBoard implements Listener, AutoCloseable {
                         if(!Landmarks.on("delete") || !moderator && !p.hasPermission("jiujiuwarps.delete"))return;
                         write(p,a.view,s->s.change(user,e,null,moderator,limit),text(msg(p,"deleted"),MINT),null,"j",null,e);
                     }
+                    case MOVE -> move(p,a);
                     case ADD,EDIT -> {
                         boolean adding=a.action==Action.ADD;
                         if(!user.equals(e.owner()))return;
                         if(!adding && !p.hasPermission("jiujiuwarps.edit"))return;
+                        if(!adding && choice.equals("move")){ask(p,a.view,Action.MOVE,e);return;}
                         if(!adding && choice.equals("pin")){ask(p,a.view,Action.PIN,e);return;}
                         if(data==null || adding && (!publishing(p) || !p.getWorld().getName().equals(e.world())
                                 || p.getLocation().getBlockX()!=e.x() || p.getLocation().getBlockY()!=e.y() || p.getLocation().getBlockZ()!=e.z()))
